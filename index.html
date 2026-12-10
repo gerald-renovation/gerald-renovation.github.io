@@ -12,15 +12,28 @@
 <meta property="og:locale" content="fr_FR">
 <meta property="og:image" content="images/still.webp">
 <!-- TODO (domaine pas encore choisi) : ajouter <link rel="canonical" href="https://VOTRE-DOMAINE/"> et <meta property="og:url" content="https://VOTRE-DOMAINE/">. Passer aussi og:image en adresse complète (https://VOTRE-DOMAINE/images/still.webp). -->
-<!-- TODO : quand le patron les fournit, ajouter au JSON-LD ci-dessous : telephone, email, url, logo, et la rue (streetAddress). Ne rien inventer. -->
+<!-- TODO : quand le patron les fournit, ajouter au JSON-LD ci-dessous : telephone, email, url, logo. Ne rien inventer. -->
 <script type="application/ld+json">
 {
     "@context":  "https://schema.org",
     "@type":  "HomeAndConstructionBusiness",
     "name":  "SG Service",
+    "legalName":  "Gerald Souchon (SG Service)",
+    "vatID":  "FR42392927513",
+    "foundingDate":  "1993-11-15",
+    "founder":  {
+                    "@type":  "Person",
+                    "name":  "Gerald Souchon"
+                },
+    "identifier":  {
+                       "@type":  "PropertyValue",
+                       "propertyID":  "SIRET",
+                       "value":  "39292751300029"
+                   },
     "description":  "Rénovation de maison et de bâtiment tous corps d'état, du gros œuvre aux finitions, avec devis gratuit. Basés au Pontet (Vaucluse), nous intervenons dans un rayon de 35 km.",
     "address":  {
                     "@type":  "PostalAddress",
+                    "streetAddress":  "1210 Chemin du Grand Bois",
                     "addressLocality":  "Le Pontet",
                     "postalCode":  "84130",
                     "addressRegion":  "Vaucluse",
@@ -152,7 +165,8 @@
 <div class="hscrim" aria-hidden="true"></div>
 <div class="hwrap">
 <div class="htext">
-<span class="eyebrow rise d1">Rénovation tous corps d'état</span>
+<!-- fait vérifiable : registre, création 15/11/1993 -->
+<span class="eyebrow rise d1">Rénovation tous corps d'état · Depuis 1993</span>
 <h1 class="rise d2">Rénovez tout votre bâtiment avec une seule entreprise.</h1>
 <p class="lead rise d3">Du gros œuvre aux finitions, SG Service coordonne l'ensemble de vos travaux au Pontet, à Avignon et dans un rayon de 35 km, avec un devis détaillé et un interlocuteur unique jusqu'à la remise des clés.</p>
 <div class="actions rise d4">
@@ -323,6 +337,7 @@
 <div class="coords">
 <span class="big is-todo">[VOTRE TÉLÉPHONE]</span>
 <span class="is-todo">[VOTRE E-MAIL]</span>
+<span>1210 Chemin du Grand Bois, 84130 Le Pontet</span>
 <span>Zone d'intervention : Le Pontet et 35 km alentour</span>
 </div>
 <div class="q3">
@@ -390,15 +405,14 @@
 
 <footer class="foot">
 <div class="wrap foot-in">
-<span>© 2026 SG Service · Rénovation totale de bâtiment</span>
+<span>© 2026 SG Service — Gerald Souchon, entrepreneur individuel · Rénovation totale de bâtiment</span>
 <nav aria-label="Pied de page">
 <a href="#services">Services</a>
 <a href="#methode">Méthode</a>
 <a href="#devis">Notre devis</a>
 <a href="#contact">Contact</a>
 </nav>
-<!-- TODO : transformer « Mentions légales » en lien vers mentions-legales.html quand le texte sera fourni par le patron -->
-<span>SIRET [VOTRE SIRET] · Mentions légales</span>
+<span>SIRET 392 927 513 00029 · <a href="mentions-legales.html">Mentions légales</a></span>
 </div>
 </footer>
 <script src="js/main.js"></script>
