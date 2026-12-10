@@ -1,0 +1,5 @@
+Photos avant / apres des chantiers (section Realisations du site).
+Format conseille : WebP (ou JPEG), 1600 px de large, 1200 px de haut (4:3), photo horizontale.
+Memes cadrage et meme angle pour l'avant et l'apres, sinon la comparaison ne marche pas.
+Noms : chantier-1-avant.webp et chantier-1-apres.webp, puis chantier-2-avant.webp, etc. (200 a 400 Ko par photo).
+Vraies photos de chantiers SG Service uniquement. Pour ajouter une fiche, suivre le commentaire dans index.html.
