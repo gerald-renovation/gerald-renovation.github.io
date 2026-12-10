@@ -2,6 +2,7 @@
    - Bandeau : l'animation du chantier (images/anim.webp, WebP animé dont chaque image est stockée entière)
      est lue image par image dans le <canvas> : lecture, étape précédente / suivante, « Rejouer ».
      Secours : si la lecture image par image échoue, le navigateur joue lui-même le WebP animé.
+   - Section réalisations : comparateurs avant / après et rangée de fiches à défilement.
    - Section services : les 8 objets tournent sur leur socle (tw-*.webp), démarrés quand la section approche. */
 (function () {
   'use strict';
@@ -356,6 +357,65 @@
   // mouvement réduit : « Rejouer » revient à l'étape 1 sans lecture animée (saut direct d'image)
   if (el.replay) el.replay.addEventListener('click', function () { if (P.reduce) P.go(0); else P.replay(); });
 
+  /* ---- réalisations : comparateurs avant / après + défilement des fiches ----
+     La poignée (.grip) se déplace au pointeur (souris, doigt) ; le champ range caché fait le travail au clavier.
+     Le doigt posé ailleurs que sur la poignée fait défiler la rangée (la poignée a touch-action:none, pas le reste). */
+  var rail = $('real-rail');
+  function reglerCmp(cmp, v) { cmp.style.setProperty('--pos', v + '%'); }
+  Array.prototype.forEach.call(document.querySelectorAll('.cmp'), function (cmp) {
+    var champ = cmp.querySelector('input[type="range"]'), grip = cmp.querySelector('.grip');
+    if (!champ || !grip) return;
+    reglerCmp(cmp, champ.value);
+    champ.addEventListener('input', function () { reglerCmp(cmp, champ.value); });
+    function deplacer(e) {
+      var r = cmp.getBoundingClientRect();
+      if (!r.width) return;
+      var v = Math.max(0, Math.min(100, Math.round((e.clientX - r.left) / r.width * 100)));
+      champ.value = v; reglerCmp(cmp, v);
+    }
+    grip.addEventListener('pointerdown', function (e) {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      champ.focus({ preventScroll: true });
+      try { grip.setPointerCapture(e.pointerId); } catch (x) {}
+      grip.dataset.drag = '1'; deplacer(e);
+    });
+    grip.addEventListener('pointermove', function (e) { if (grip.dataset.drag) deplacer(e); });
+    function lacher() { delete grip.dataset.drag; }
+    grip.addEventListener('pointerup', lacher);
+    grip.addEventListener('pointercancel', lacher);
+    grip.addEventListener('lostpointercapture', lacher);
+  });
+
+  if (rail) {
+    var fiches = rail.children, ctl = $('real-ctl'), segsR = $('real-segs'), numR = $('real-num');
+    var bPrev = $('real-prev'), bNext = $('real-next'), nF = fiches.length, tick = 0;
+    var reduit = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    for (var q = 0; q < nF; q++) segsR.appendChild(document.createElement('span'));
+    function majRail() {
+      tick = 0;
+      var g = rail.scrollLeft, d = g + rail.clientWidth, premier = -1, dernier = -1;
+      for (var i = 0; i < nF; i++) {
+        var f = fiches[i], visible = f.offsetLeft >= g - 4 && f.offsetLeft + f.offsetWidth <= d + 4;
+        segsR.children[i].className = visible ? 'on' : '';
+        if (visible) { if (premier < 0) premier = i; dernier = i; }
+      }
+      if (premier < 0) premier = dernier = Math.min(nF - 1, Math.round(g / ((fiches[1] ? fiches[1].offsetLeft : rail.clientWidth) - fiches[0].offsetLeft)));
+      numR.textContent = (premier === dernier ? (premier + 1) : (premier + 1) + '–' + (dernier + 1)) + ' / ' + nF;
+      bPrev.setAttribute('aria-disabled', g <= 4 ? 'true' : 'false');
+      bNext.setAttribute('aria-disabled', d >= rail.scrollWidth - 4 ? 'true' : 'false');
+    }
+    function pas(sens) {
+      var pasPx = fiches[1] ? fiches[1].offsetLeft - fiches[0].offsetLeft : rail.clientWidth;
+      rail.scrollBy({ left: sens * pasPx, behavior: reduit ? 'auto' : 'smooth' });
+    }
+    bPrev.addEventListener('click', function () { if (bPrev.getAttribute('aria-disabled') !== 'true') pas(-1); });
+    bNext.addEventListener('click', function () { if (bNext.getAttribute('aria-disabled') !== 'true') pas(1); });
+    rail.addEventListener('scroll', function () { if (!tick) tick = requestAnimationFrame(majRail); }, { passive: true });
+    window.addEventListener('resize', majRail);
+    if (ctl) ctl.hidden = false;
+    majRail();
+  }
   /* ---- formulaire de devis ----
      TODO (décision du patron) : brancher un vrai envoi. Tant que ce n'est pas fait, le formulaire
      n'envoie RIEN et le dit honnêtement (message #sent) ; ne jamais afficher « Merci, c'est envoyé » sans envoi réel. */
