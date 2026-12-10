@@ -1,0 +1,392 @@
+/* SG Service — animations du site (version HTML/CSS/JS classique, sans dépendance).
+   - Bandeau : l'animation du chantier (images/anim.webp, WebP animé dont chaque image est stockée entière)
+     est lue image par image dans le <canvas> : lecture, étape précédente / suivante, « Rejouer ».
+     Secours : si la lecture image par image échoue, le navigateur joue lui-même le WebP animé.
+   - Section services : les 8 objets tournent sur leur socle (tw-*.webp), démarrés quand la section approche. */
+(function () {
+  'use strict';
+
+  var ANIM_URL = 'images/anim.webp';
+  var TW_URLS = ['gros-oeuvre', 'plomberie', 'electricite', 'isolation', 'cloisons', 'menuiseries', 'sols', 'peinture']
+    .map(function (n) { return 'images/tw-' + n + '.webp'; });
+
+  var A = { bytes: 4865880, n: 144, w: 960, h: 720, fps: 30 };
+  var LABELS = ['Fondations', 'Gros œuvre', 'Charpente', 'Couverture & isolation', 'Menuiseries & façade', 'Finitions'];
+  var STOP_T = [0.119, 0.23, 0.4, 0.68, 0.78, 1];
+
+  /* ---- éléments de la page ---- */
+  var $ = function (id) { return document.getElementById(id); };
+  var el = {
+    fig: $('hfig'), cv: $('sg-chantier'), fb: $('hfb'), still: $('hstill'),
+    segs: $('hsegs') ? $('hsegs').children : [], scrub: $('hscrub'),
+    prev: $('hprev'), next: $('hnext'), replay: $('hreplay'), num: $('hnum'), label: $('hlabel'),
+    tws: document.querySelectorAll('.tws'), twa: document.querySelectorAll('.twa'),
+    form: $('devis-form'), sent: $('sent')
+  };
+
+  /* ---- état affiché ---- */
+  var state = { stage: 0, stillOn: false, idle: false, fb: false, fbOn: false, tw: [0, 0, 0, 0, 0, 0, 0, 0] };
+  function setState(p) { for (var k in p) state[k] = p[k]; render(); }
+  function render() {
+    var s = state;
+    if (el.fig) el.fig.classList.toggle('hidle', !!s.idle);
+    if (el.fb) el.fb.classList.toggle('hfbon', !!s.fbOn);
+    if (el.still) {
+      el.still.classList.toggle('is-on', !!s.stillOn); // fondu géré en CSS (#hstill)
+    }
+    for (var i = 0; i < el.segs.length; i++) el.segs[i].classList.toggle('on', i <= s.stage); // couleurs dans le CSS
+    if (el.scrub) el.scrub.hidden = !!s.fb;
+    // aria-disabled (et non disabled) : le clavier ne perd pas le focus quand le bouton devient inactif
+    if (el.prev) el.prev.setAttribute('aria-disabled', s.stage <= 0 ? 'true' : 'false');
+    if (el.next) el.next.setAttribute('aria-disabled', s.stage >= 5 && s.stillOn ? 'true' : 'false');
+    if (el.num) el.num.textContent = String(s.stage + 1);
+    if (el.label) el.label.textContent = LABELS[s.stage];
+    for (var j = 0; j < el.tws.length; j++) {
+      el.tws[j].style.opacity = s.tw[j] === 2 ? '0' : '1';
+      if (el.twa[j]) el.twa[j].classList.toggle('tw' + (j + 1), !!s.tw[j]);
+    }
+  }
+
+  /* ---- lecteur de l'animation ---- */
+  var P = {
+    stops: STOP_T.map(function (t) { return Math.round(t * (A.n - 1)); }),
+    frames: [], bm: {}, pend: {}, badf: {}, npend: 0,
+    cur: -1, target: A.n - 1, acc: 0, stride: 1, speed: A.fps,
+    twS: [0, 0, 0, 0, 0, 0, 0, 0], timers: []
+  };
+  P.tickB = function (now) { P.tick(now); };
+
+  P.start = function () {
+    P.reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    if (P.reduce) { setState({ stillOn: true, stage: 5 }); return; }
+    // économiseur de données ou connexion 2G/3G : pas de téléchargement imposé de 4,9 Mo ; image finale + commandes (le fichier ne part qu'au clic)
+    var cn = navigator.connection;
+    if (cn && (cn.saveData || /(^|-)(2g|3g)/.test(cn.effectiveType || ''))) { setState({ stillOn: true, stage: 5 }); return; }
+    P.auto = true;
+    P.load();
+    P.twWatch();
+    // filets de sécurité : pas de réponse au bout de 6 s -> le navigateur joue lui-même l'animation ;
+    // toujours rien d'affiché au bout de 20 s (connexion très lente) -> image finale, « Rejouer » reste possible
+    P.timers.push(setTimeout(function () { if (!P.started && !P.gotResp) P.fallback(); }, 6000));
+    P.timers.push(setTimeout(function () { if (!P.started && !P.fb) { P.auto = false; P.finish(); } }, 20000));
+  };
+
+  /* chargement progressif du fichier */
+  P.load = function () {
+    if (P.loading || P.eofed) return;
+    P.loading = true;
+    var fail = function () { P.loading = false; if (P.aborted) return; if (P.frames.length) P.eof(); else P.fallback(); };
+    if (!window.fetch || !window.createImageBitmap || !window.Blob) { fail(); return; }
+    P.buf = new Uint8Array(A.bytes + 64); P.len = 0; P.po = 0;
+    var req;
+    // AbortController : permet d'arrêter ce téléchargement si le secours (le navigateur joue lui-même le WebP) prend le relais
+    P.ac = window.AbortController ? new AbortController() : null;
+    try { req = fetch(ANIM_URL, P.ac ? { signal: P.ac.signal } : undefined); } catch (e) { fail(); return; }
+    req.then(function (res) {
+      if (!res.ok) throw new Error('http');
+      P.gotResp = true;
+      if (!res.body || !res.body.getReader) return res.arrayBuffer().then(function (ab) { P.feed(new Uint8Array(ab)); P.eof(); });
+      var rd = res.body.getReader();
+      var pump = function () {
+        return rd.read().then(function (r) {
+          if (r.done) { P.eof(); return undefined; }
+          P.feed(r.value);
+          return pump();
+        });
+      };
+      return pump();
+    }).catch(fail);
+  };
+  P.feed = function (c) {
+    if (P.len + c.length > P.buf.length) {
+      var nb = new Uint8Array(Math.max(P.buf.length * 2, P.len + c.length));
+      nb.set(P.buf.subarray(0, P.len)); P.buf = nb;
+    }
+    if (!P.t0) P.t0 = performance.now();
+    P.buf.set(c, P.len); P.len += c.length;
+    P.parse();
+    if (P.auto && !P.started && P.frames.length >= 24) {
+      // on démarre dès que le reste du fichier a le temps d'arriver pendant la lecture (ou après 3,5 s d'attente)
+      var elp = (performance.now() - P.t0) / 1000;
+      var rate = elp > 0.15 ? P.len / elp : 0;
+      var left = Math.max(0, A.bytes - P.len);
+      if (elp > 3.5 || (rate > 0 && left / rate <= (A.n - 12) / A.fps)) P.begin();
+    }
+  };
+  P.eof = function () {
+    if (P.eofed) return;
+    P.loading = false; P.eofed = true;
+    P.parse();
+    if (!P.frames.length) { P.fallback(); return; }
+    P.stops = STOP_T.map(function (t) { return Math.round(t * (P.frames.length - 1)); });
+    if (P.target > P.frames.length - 1) P.target = P.frames.length - 1;
+    if (P.auto && !P.started) P.begin();
+    if (P.wantGo != null) { var k = P.wantGo; P.wantGo = null; P.go(k); }
+    P.twMaybe();
+  };
+  /* découpe du conteneur RIFF/WebP : repère chaque image (bloc ANMF) */
+  P.parse = function () {
+    var b = P.buf, n = P.len, o = P.po;
+    if (o < 0) return;
+    if (o === 0) {
+      if (n < 12) return;
+      if (b[0] !== 82 || b[1] !== 73 || b[2] !== 70 || b[3] !== 70 || b[8] !== 87 || b[9] !== 69) { P.po = -1; return; }
+      o = 12;
+    }
+    while (o + 8 <= n) {
+      var size = (b[o + 4] | (b[o + 5] << 8) | (b[o + 6] << 16) | (b[o + 7] << 24)) >>> 0;
+      var end = o + 8 + size;
+      if (end > n) break;
+      if (b[o] === 65 && b[o + 1] === 78 && b[o + 2] === 77 && b[o + 3] === 70 && size > 24) {
+        var p = o + 8;
+        P.frames.push({
+          a: p + 16, z: end,
+          w: 1 + (b[p + 6] | (b[p + 7] << 8) | (b[p + 8] << 16)),
+          h: 1 + (b[p + 9] | (b[p + 10] << 8) | (b[p + 11] << 16)),
+          al: b[p + 16] === 65 && b[p + 17] === 76
+        });
+      }
+      o = end + (size & 1);
+    }
+    P.po = o;
+  };
+  /* reconstruit un petit WebP fixe à partir d'une image de l'animation */
+  P.blob = function (i) {
+    var f = P.frames[i], s = 22 + (f.z - f.a), w = f.w - 1, h = f.h - 1;
+    var hd = new Uint8Array([82, 73, 70, 70, s & 255, (s >> 8) & 255, (s >> 16) & 255, (s >>> 24) & 255, 87, 69, 66, 80,
+      86, 80, 56, 88, 10, 0, 0, 0, f.al ? 16 : 0, 0, 0, 0, w & 255, (w >> 8) & 255, (w >> 16) & 255, h & 255, (h >> 8) & 255, (h >> 16) & 255]);
+    return new Blob([hd, P.buf.subarray(f.a, f.z)], { type: 'image/webp' });
+  };
+
+  /* décodage à la demande, quelques images d'avance */
+  P.wanted = function (i) {
+    var d = (P.goal() >= P.cur ? 1 : -1) * (i - P.cur);
+    return d >= -2 && d <= P.stride * 7 + 1;
+  };
+  P.decode = function (i) {
+    if (i < 0 || i >= P.frames.length || P.bm[i] || P.pend[i] || P.badf[i]) return;
+    P.pend[i] = 1; P.npend++;
+    var t0 = performance.now();
+    var done = function (bmp) {
+      P.npend--; delete P.pend[i];
+      if (!bmp) { P.badf[i] = 1; P.nbad = (P.nbad || 0) + 1; if (!P.drawn && P.nbad >= 3) P.fallback(); return; }
+      var d = performance.now() - t0;
+      P.davg = P.davg ? P.davg * 0.8 + d * 0.2 : d; P.ndec = (P.ndec || 0) + 1;
+      if (P.fb || !P.wanted(i)) { if (bmp.close) bmp.close(); return; }
+      P.bm[i] = bmp;
+    };
+    var pr;
+    try { pr = createImageBitmap(P.blob(i)); } catch (e) { done(null); return; }
+    pr.then(done, function () { done(null); });
+  };
+  P.pump = function () {
+    var g = P.goal(), d = g >= P.cur ? 1 : -1;
+    var idx = P.cur;
+    for (var j = 0; j < 6 && P.npend < 4; j++) {
+      if (idx === g) break;
+      idx += d * P.stride;
+      if ((d > 0 && idx > g) || (d < 0 && idx < g)) idx = g;
+      P.decode(idx);
+    }
+    var keys = Object.keys(P.bm);
+    for (var k = 0; k < keys.length; k++) {
+      var i = +keys[k];
+      if (!P.wanted(i)) { var bb = P.bm[i]; if (bb && bb.close) bb.close(); delete P.bm[i]; }
+    }
+  };
+
+  /* lecture */
+  P.goal = function () { return Math.max(0, Math.min(P.target, P.frames.length - 1)); };
+  P.moving = function () { return !P.intro && !!P.raf && P.cur !== P.target; };
+  P.kick = function () { if (!P.raf) { P.tl = 0; P.tp = 0; P.raf = requestAnimationFrame(P.tickB); } };
+  P.begin = function () {
+    P.started = true; P.intro = true;
+    P.cur = -1; P.target = A.n - 1; P.stride = 1; P.speed = A.fps; P.acc = 1;
+    P.timers.push(setTimeout(function () { if (!P.drawn) P.fallback(); }, 5000));
+    P.kick();
+  };
+  P.tick = function (now) {
+    P.raf = 0;
+    if (P.fb) return;
+    var dt = P.tl ? Math.min(0.1, (now - P.tl) / 1000) : 0; P.tl = now;
+    // machine lente : on saute une image sur deux pendant l'intro
+    if (P.intro && P.stride === 1 && P.ndec >= 12 && P.davg > 0 && 4000 / P.davg < 26) { P.stride = 2; P.speed = A.fps / 2; }
+    var g = P.goal();
+    var moved = false;
+    if (P.cur !== g) {
+      P.acc += dt * P.speed;
+      while (P.acc >= 1) {
+        var d = g >= P.cur ? 1 : -1;
+        var nx = P.cur + d * P.stride;
+        if ((d > 0 && nx > g) || (d < 0 && nx < g)) nx = g;
+        if (!P.bm[nx] && !P.badf[nx]) { P.acc = 1; break; }
+        P.cur = nx; P.acc -= 1; moved = true;
+        if (nx === g) { P.acc = 0; break; }
+      }
+      P.pump();
+    }
+    if (moved) { P.paint(); P.tp = now; }
+    else if (!P.tp) P.tp = now;
+    else if (now - P.tp > 8000) { P.finish(); return; }
+    if (P.cur === P.target || (P.eofed && P.cur === g)) { P.arrive(); return; }
+    P.raf = requestAnimationFrame(P.tickB);
+  };
+  P.paint = function () {
+    var bmp = P.bm[P.cur];
+    if (bmp && el.cv) {
+      if (!P.ctx) P.ctx = el.cv.getContext('2d');
+      P.ctx.clearRect(0, 0, A.w, A.h);
+      P.ctx.drawImage(bmp, 0, 0, A.w, A.h);
+      P.drawn = true; P.rp = 1;
+      if (state.stillOn) setState({ stillOn: false, idle: false }); // 1re image dessinée : l'image fixe s'efface
+    }
+    var st = P.stageOf(P.cur);
+    if (st !== state.stage) setState({ stage: st });
+  };
+  P.stageOf = function (i) {
+    for (var k = 0; k < P.stops.length; k++) if (i <= P.stops[k]) return k;
+    return P.stops.length - 1;
+  };
+  P.arrive = function () {
+    P.intro = false;
+    var end = P.cur >= P.frames.length - 1 && P.eofed;
+    P.pump();
+    if (end) setState({ stillOn: true, idle: true, stage: 5 });
+  };
+  P.finish = function () { setState({ stillOn: true, idle: true, stage: 5 }); P.twHero = true; P.twMaybe(); };
+
+  /* commandes */
+  P.go = function (k) {
+    k = Math.max(0, Math.min(P.stops.length - 1, k));
+    if (P.fb) return;
+    if (!P.eofed) { P.wantGo = k; P.load(); return; }
+    if (P.cur < 0 && !P.started) P.cur = P.frames.length - 1;
+    P.intro = false; P.started = true;
+    P.target = Math.min(P.stops[k], P.frames.length - 1);
+    var dist = Math.abs(P.target - P.cur);
+    if (dist === 0) { if (P.target >= P.frames.length - 1) setState({ stillOn: true, idle: true }); return; }
+    P.stride = P.reduce ? dist : Math.max(1, Math.ceil(dist / 34));
+    P.speed = 60; P.acc = 1;
+    // si rien n'a encore été dessiné, l'image fixe reste jusqu'à la 1re image (P.paint)
+    setState({ stillOn: P.drawn ? false : state.stillOn, idle: false });
+    P.kick();
+  };
+  P.replay = function () {
+    if (P.fb) return;
+    if (!P.eofed) {
+      // l'image fixe reste affichée tant que la 1re image de l'animation n'est pas dessinée (voir P.paint)
+      P.auto = true; P.rp = 0; setState({ idle: false, stage: 0 }); P.load();
+      // filet de sécurité : rien dessiné au bout de 20 s -> on remet l'image finale (« Rejouer » reste possible)
+      P.timers.push(setTimeout(function () { if (!P.rp && !P.fb) { P.auto = false; setState({ stillOn: true, idle: true, stage: 5 }); } }, 20000));
+      return;
+    }
+    P.started = true; P.intro = true;
+    P.cur = -1; P.target = P.frames.length - 1; P.stride = 1; P.speed = A.fps; P.acc = 1;
+    if (P.ctx) P.ctx.clearRect(0, 0, A.w, A.h);
+    setState({ stillOn: false, idle: false, stage: 0 });
+    P.kick();
+  };
+
+  /* les objets des corps de métier qui tournent */
+  P.twWatch = function () {
+    var sec = document.getElementById('services');
+    var near = function () { P.twNear = true; P.twMaybe(); };
+    if (sec && window.IntersectionObserver) {
+      P.io = new IntersectionObserver(function (es) {
+        for (var i = 0; i < es.length; i++) if (es[i].isIntersecting) { if (P.io) { P.io.disconnect(); P.io = null; } near(); return; }
+      }, { rootMargin: '500px 0px' });
+      P.io.observe(sec);
+    } else near();
+  };
+  P.twMaybe = function () {
+    // on attend que la section approche de l'écran et que l'animation de la maison soit entièrement chargée
+    if (P.twOn || !P.twNear || P.reduce) return;
+    if (!(P.eofed || P.twHero)) return;
+    P.twOn = true; P.twK = 0;
+    P.twLoad(); P.twLoad();
+  };
+  P.twLoad = function () {
+    if (P.twK >= TW_URLS.length) return;
+    var k = P.twK++;
+    var im = new Image();
+    var set = function (v) { P.twS[k] = v; setState({ tw: P.twS.slice() }); };
+    im.onload = function () { set(1); P.timers.push(setTimeout(function () { set(2); }, 220)); P.twLoad(); };
+    im.onerror = function () { P.twLoad(); };
+    im.src = TW_URLS[k];
+    (P.twIm = P.twIm || []).push(im);
+  };
+
+  /* secours : le navigateur joue lui-même le WebP animé (en image de fond) */
+  P.fallback = function () {
+    if (P.fb) return;
+    P.fb = true;
+    // on arrête le téléchargement image par image : le secours télécharge le fichier lui-même, inutile de le faire deux fois
+    if (P.ac && P.loading) { P.aborted = true; try { P.ac.abort(); } catch (e) {} P.loading = false; }
+    if (P.raf) { cancelAnimationFrame(P.raf); P.raf = 0; }
+    setState({ fb: true });
+    P.twHero = true; P.twMaybe();
+    var im = new Image();
+    im.onload = function () { setState({ fbOn: true }); P.fbPlay(); };
+    im.onerror = function () { P.finish(); };
+    im.src = ANIM_URL;
+    P.pre = im;
+    P.timers.push(setTimeout(function () { if (!P.fbStarted) P.finish(); }, 25000));
+  };
+  P.fbPlay = function () {
+    if (P.fbStarted) return; P.fbStarted = true;
+    var D = (A.n / A.fps) * 1000;
+    STOP_T.slice(0, -1).forEach(function (t, i) {
+      P.timers.push(setTimeout(function () { setState({ stage: i + 1 }); }, t * D));
+    });
+    P.timers.push(setTimeout(function () { P.finish(); }, D + 150));
+    P.timers.push(setTimeout(function () { setState({ fbOn: false }); }, D + 1200));
+  };
+
+  /* ---- boutons du bandeau ---- */
+  var inactif = function (b) { return b.getAttribute('aria-disabled') === 'true'; };
+  if (el.prev) el.prev.addEventListener('click', function () {
+    if (inactif(el.prev)) return;
+    P.go((P.moving() ? P.stageOf(P.target) : state.stage) - 1);
+  });
+  if (el.next) el.next.addEventListener('click', function () {
+    if (inactif(el.next)) return;
+    if (P.moving()) { P.go(P.stageOf(P.target) + 1); return; }
+    var k = state.stage; P.go(P.cur >= 0 && P.cur < P.stops[k] ? k : k + 1);
+  });
+  // mouvement réduit : « Rejouer » revient à l'étape 1 sans lecture animée (saut direct d'image)
+  if (el.replay) el.replay.addEventListener('click', function () { if (P.reduce) P.go(0); else P.replay(); });
+
+  /* ---- formulaire de devis ----
+     TODO (décision du patron) : brancher un vrai envoi. Tant que ce n'est pas fait, le formulaire
+     n'envoie RIEN et le dit honnêtement (message #sent) ; ne jamais afficher « Merci, c'est envoyé » sans envoi réel. */
+  var champs = [
+    { id: 'f-nom', err: 'e-nom', msg: 'Erreur : indiquez votre nom.', ok: function (v) { return v.trim().length > 0; } },
+    { id: 'f-tel', err: 'e-tel', msg: 'Erreur : indiquez un numéro de téléphone valide.', ok: function (v) {
+      return /^[0-9 +().\-]+$/.test(v.trim()) && v.replace(/\D/g, '').length >= 8; } }
+  ];
+  function montrer(c, mauvais) {
+    var i = $(c.id), e = $(c.err);
+    if (!i || !e) return;
+    if (mauvais) i.setAttribute('aria-invalid', 'true'); else i.removeAttribute('aria-invalid');
+    e.textContent = mauvais ? c.msg : '';
+    e.hidden = !mauvais;
+  }
+  champs.forEach(function (c) {
+    var i = $(c.id);
+    if (i) i.addEventListener('input', function () { if (i.getAttribute('aria-invalid')) montrer(c, !c.ok(i.value)); });
+  });
+  if (el.form) el.form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var premier = null;
+    champs.forEach(function (c) {
+      var i = $(c.id), mauvais = !!i && !c.ok(i.value);
+      montrer(c, mauvais);
+      if (mauvais && !premier) premier = i;
+    });
+    if (premier) { if (el.sent) el.sent.hidden = true; premier.focus(); return; }
+    if (el.sent) { el.sent.hidden = false; el.sent.focus(); }
+  });
+
+  render();
+  P.start();
+})();
